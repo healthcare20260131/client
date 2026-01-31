@@ -24,6 +24,21 @@ export function useWebRTC(): UseWebRTCReturn {
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const roomIdRef = useRef<string | null>(null);
+  const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+
+  const processPendingCandidates = useCallback(async () => {
+    const pc = peerConnectionRef.current;
+    if (!pc) return;
+
+    for (const candidate of pendingCandidatesRef.current) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch {
+        // ignore
+      }
+    }
+    pendingCandidatesRef.current = [];
+  }, []);
 
   const getLocalStream = useCallback(async (): Promise<MediaStream> => {
     const stream = await navigator.mediaDevices.getUserMedia({
@@ -83,23 +98,35 @@ export function useWebRTC(): UseWebRTCReturn {
       const socket = SignalingService.getSocket();
       if (!socket) return;
 
+      socket.off("user-joined");
+      socket.off("answer");
+
       socket.on("user-joined", async () => {
-        const pc =
-          peerConnectionRef.current ||
-          createPeerConnection(stream, currentRoomId);
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        socket.emit("offer", { roomId: currentRoomId, sdp: offer });
+        try {
+          const pc =
+            peerConnectionRef.current ||
+            createPeerConnection(stream, currentRoomId);
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          socket.emit("offer", { roomId: currentRoomId, sdp: offer });
+        } catch {
+          // ignore
+        }
       });
 
       socket.on("answer", async (data: SignalingMessage) => {
         const pc = peerConnectionRef.current;
         if (pc && data.sdp) {
-          await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+          try {
+            await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+            await processPendingCandidates();
+          } catch {
+            // ignore
+          }
         }
       });
     },
-    [createPeerConnection]
+    [createPeerConnection, processPendingCandidates]
   );
 
   const setupCalleeFlow = useCallback(
@@ -107,29 +134,47 @@ export function useWebRTC(): UseWebRTCReturn {
       const socket = SignalingService.getSocket();
       if (!socket) return;
 
+      socket.off("offer");
+
       socket.on("offer", async (data: SignalingMessage) => {
         if (!data.sdp) return;
 
-        const pc =
-          peerConnectionRef.current ||
-          createPeerConnection(stream, currentRoomId);
-        await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        socket.emit("answer", { roomId: currentRoomId, sdp: answer });
+        try {
+          const pc =
+            peerConnectionRef.current ||
+            createPeerConnection(stream, currentRoomId);
+          await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+          await processPendingCandidates();
+
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          socket.emit("answer", { roomId: currentRoomId, sdp: answer });
+        } catch {
+          // ignore
+        }
       });
     },
-    [createPeerConnection]
+    [createPeerConnection, processPendingCandidates]
   );
 
   const setupIceExchange = useCallback((currentRoomId: string) => {
     const socket = SignalingService.getSocket();
     if (!socket) return;
 
+    socket.off("ice-candidate");
+
     socket.on("ice-candidate", async (data: SignalingMessage) => {
       const pc = peerConnectionRef.current;
       if (pc && data.candidate) {
-        await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+        if (pc.remoteDescription) {
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+          } catch {
+            // ignore
+          }
+        } else {
+          pendingCandidatesRef.current.push(data.candidate);
+        }
       }
     });
   }, []);
@@ -138,9 +183,13 @@ export function useWebRTC(): UseWebRTCReturn {
     try {
       setStatus("connecting");
       setError(null);
+      pendingCandidatesRef.current = [];
 
       const socket = await SignalingService.connect();
       const stream = await getLocalStream();
+
+      socket.off("user-left");
+      socket.off("error");
 
       socket.emit("auto-match", {}, (response: AutoMatchResponse) => {
         if (!response.success) {
@@ -189,27 +238,17 @@ export function useWebRTC(): UseWebRTCReturn {
   ]);
 
   const disconnect = useCallback(() => {
-    console.log("[disconnect] 호출됨");
-    console.log("[disconnect] localStreamRef.current:", localStreamRef.current);
-
     if (peerConnectionRef.current) {
-      console.log("[disconnect] PeerConnection 닫기");
       peerConnectionRef.current.close();
       peerConnectionRef.current = null;
     }
 
     if (localStreamRef.current) {
-      const tracks = localStreamRef.current.getTracks();
-      console.log("[disconnect] 트랙 개수:", tracks.length);
-      tracks.forEach((track) => {
-        console.log(`[disconnect] 트랙 정지: ${track.kind}, readyState: ${track.readyState}`);
+      localStreamRef.current.getTracks().forEach((track) => {
         track.stop();
-        console.log(`[disconnect] 트랙 정지 후: ${track.kind}, readyState: ${track.readyState}`);
       });
       localStreamRef.current = null;
       setLocalStream(null);
-    } else {
-      console.log("[disconnect] localStreamRef.current가 null임!");
     }
 
     if (roomIdRef.current) {
@@ -218,6 +257,7 @@ export function useWebRTC(): UseWebRTCReturn {
       roomIdRef.current = null;
     }
 
+    pendingCandidatesRef.current = [];
     SignalingService.disconnect();
 
     setRemoteStream(null);
@@ -248,7 +288,6 @@ export function useWebRTC(): UseWebRTCReturn {
 
   useEffect(() => {
     return () => {
-      // cleanup: ref를 직접 사용하여 스트림 정리
       if (peerConnectionRef.current) {
         peerConnectionRef.current.close();
         peerConnectionRef.current = null;
@@ -262,6 +301,7 @@ export function useWebRTC(): UseWebRTCReturn {
         socket?.emit("leave-room", { roomId: roomIdRef.current });
         roomIdRef.current = null;
       }
+      pendingCandidatesRef.current = [];
       SignalingService.disconnect();
     };
   }, []);

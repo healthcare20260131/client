@@ -10,18 +10,8 @@ const CALL_DURATION = 3 * 60; // 3분 (초 단위)
 
 const Connect: React.FC = () => {
   const history = useHistory();
-  const {
-    status,
-    localStream,
-    remoteStream,
-    error,
-    connect,
-    disconnect,
-    toggleAudio,
-    toggleVideo,
-    isAudioEnabled,
-    isVideoEnabled,
-  } = useWebRTC();
+  const { status, localStream, remoteStream, error, connect, disconnect } =
+    useWebRTC();
 
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
@@ -73,17 +63,16 @@ const Connect: React.FC = () => {
     if (localVideoRef.current && localStream) {
       localVideoRef.current.srcObject = localStream;
     }
-  }, [localStream]);
+  }, [localStream, status]);
 
   useEffect(() => {
     if (remoteVideoRef.current && remoteStream) {
       remoteVideoRef.current.srcObject = remoteStream;
     }
-  }, [remoteStream]);
+  }, [remoteStream, status]);
 
   // Ionic 페이지 떠날 때 정리 (페이지 캐싱 문제 해결)
   useIonViewWillLeave(() => {
-    console.log("[useIonViewWillLeave] 페이지 떠남");
     if (localVideoRef.current) {
       localVideoRef.current.srcObject = null;
     }
@@ -94,22 +83,12 @@ const Connect: React.FC = () => {
   });
 
   const handleDisconnect = () => {
-    console.log("[handleDisconnect] 호출됨");
-    console.log(
-      "[handleDisconnect] localVideoRef.current:",
-      localVideoRef.current,
-    );
-
-    // 비디오 엘리먼트의 srcObject를 먼저 정리
     if (localVideoRef.current) {
-      console.log("[handleDisconnect] localVideo srcObject 정리");
       localVideoRef.current.srcObject = null;
     }
     if (remoteVideoRef.current) {
-      console.log("[handleDisconnect] remoteVideo srcObject 정리");
       remoteVideoRef.current.srcObject = null;
     }
-
     disconnect();
     history.goBack();
   };
@@ -226,7 +205,13 @@ const Connect: React.FC = () => {
           </div>
         </div>
 
-        <button className="rounded-full! bg-primary1 flex items-center justify-center mx-auto mt-8 mb-4 w-20 h-20 absolute bottom-5.5 left-1/2 -translate-x-1/2">
+        <button
+          className="rounded-full! bg-primary1 flex items-center justify-center mx-auto mt-8 mb-4 w-20 h-20 absolute bottom-5.5 left-1/2 -translate-x-1/2"
+          onClick={() => {
+            disconnect();
+            history.goBack();
+          }}
+        >
           <img src={call} className="w-10.5 h-10.5" />
         </button>
       </div>
